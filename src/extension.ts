@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as os from 'os';
+import { spawn, ChildProcess } from 'child_process';
 
 console.log('🔍 Extension loading started...');
 
@@ -7,67 +8,194 @@ export function activate(context: vscode.ExtensionContext) {
     console.log('🚀 Extension activated!');
 
     let terminal: vscode.Terminal | null = null;
-    let terminalName = 'Extension Terminal';
+    let writeEmitter: vscode.EventEmitter<string> | null = null;
+    let currentProcess: ChildProcess | null = null;
+    let webviewPanel: vscode.WebviewPanel | null = null;
 
     // 터미널이 닫혔을 때 감지하는 이벤트 리스너
     const terminalCloseListener = vscode.window.onDidCloseTerminal((closedTerminal) => {
         if (terminal && closedTerminal === terminal) {
             console.log('🔄 Terminal was closed, resetting reference');
             terminal = null;
+            writeEmitter = null;
+            if (currentProcess) {
+                currentProcess.kill();
+                currentProcess = null;
+            }
         }
     });
 
-    // 기존 터미널이 있는지 확인하고 재사용하는 함수
-    function ensureTerminal(): vscode.Terminal {
-        // 기존 터미널이 있고 아직 살아있는지 확인
+    // Pseudoterminal 생성 함수
+    function createPseudoterminal(): vscode.Terminal {
         if (terminal) {
-            // VS Code API로 터미널이 아직 활성 상태인지 확인
-            const activeTerminals = vscode.window.terminals;
-            const isStillActive = activeTerminals.includes(terminal);
-            
-            if (isStillActive) {
-                console.log('✅ Reusing existing terminal');
-                return terminal;
-            } else {
-                console.log('🔄 Previous terminal was closed, creating new one');
-                terminal = null;
-            }
+            return terminal;
         }
 
-        // 새 터미널 생성
-        console.log('🔍 Creating new VS Code Terminal...');
-        terminal = vscode.window.createTerminal({
-            name: terminalName,
-            cwd: os.homedir()
+        writeEmitter = new vscode.EventEmitter<string>();
+        
+        const pty: vscode.Pseudoterminal = {
+            onDidWrite: writeEmitter.event,
+            
+            open() {
+                writeEmitter?.fire('\x1b[32m터미널이 준비되었습니다!\x1b[0m\r\n');
+                writeEmitter?.fire('\x1b[36m현재 디렉토리: \x1b[0m' + process.cwd() + '\r\n');
+                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                
+                // WebUI에 터미널 준비 알림
+                webviewPanel?.webview.postMessage({
+                    command: 'terminalOutput',
+                    data: '터미널이 준비되었습니다!\n'
+                });
+            },
+            
+            close() {
+                if (currentProcess) {
+                    currentProcess.kill();
+                    currentProcess = null;
+                }
+            },
+            
+            handleInput(data: string) {
+                // 사용자가 터미널에 직접 입력하는 경우 처리
+                if (data === '\r') { // Enter 키
+                    writeEmitter?.fire('\r\n');
+                    writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                } else {
+                    writeEmitter?.fire(data);
+                }
+            }
+        };
+
+        terminal = vscode.window.createTerminal({ 
+            name: 'Code Assistant Terminal', 
+            pty: pty
         });
 
-        console.log('✅ New VS Code Terminal created');
         return terminal;
+    }
+
+    // 명령어 실행 함수
+    function executeCommand(command: string): Promise<void> {
+        return new Promise((resolve, reject) => {
+            if (!writeEmitter) {
+                reject(new Error('터미널이 준비되지 않았습니다.'));
+                return;
+            }
+
+            // 현재 실행 중인 프로세스가 있으면 종료
+            if (currentProcess) {
+                currentProcess.kill();
+            }
+
+            // 명령어 표시
+            writeEmitter.fire('\x1b[36m> ' + command + '\x1b[0m\r\n');
+            
+            // WebUI에 명령어 실행 시작 알림
+            webviewPanel?.webview.postMessage({
+                command: 'commandStarted',
+                commandText: command
+            });
+
+            // 쉘에서 명령어 실행
+            const shell = os.platform() === 'win32' ? 'cmd.exe' : '/bin/bash';
+            const args = os.platform() === 'win32' ? ['/c', command] : ['-c', command];
+            
+            currentProcess = spawn(shell, args, {
+                cwd: process.cwd(),
+                env: process.env
+            });
+
+            let outputData = '';
+
+            currentProcess.stdout?.on('data', (data: Buffer) => {
+                const text = data.toString();
+                outputData += text;
+                
+                // 터미널에 출력
+                writeEmitter?.fire(text.replace(/\n/g, '\r\n'));
+                
+                // WebUI에 실시간 출력 전송
+                webviewPanel?.webview.postMessage({
+                    command: 'terminalOutput',
+                    data: text
+                });
+            });
+
+            currentProcess.stderr?.on('data', (data: Buffer) => {
+                const text = data.toString();
+                outputData += text;
+                
+                // 에러 출력을 빨간색으로 표시
+                writeEmitter?.fire('\x1b[31m' + text.replace(/\n/g, '\r\n') + '\x1b[0m');
+                
+                // WebUI에 에러 출력 전송
+                webviewPanel?.webview.postMessage({
+                    command: 'terminalOutput',
+                    data: text,
+                    isError: true
+                });
+            });
+
+            currentProcess.on('close', (code) => {
+                currentProcess = null;
+                
+                // 종료 상태 표시
+                const exitMessage = code === 0 
+                    ? '\x1b[32m✅ 명령어가 성공적으로 완료되었습니다.\x1b[0m' 
+                    : `\x1b[31m❌ 명령어가 종료 코드 ${code}로 완료되었습니다.\x1b[0m`;
+                
+                writeEmitter?.fire(exitMessage + '\r\n');
+                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                
+                // WebUI에 명령어 완료 알림
+                webviewPanel?.webview.postMessage({
+                    command: 'commandCompleted',
+                    commandText: command,
+                    exitCode: code,
+                    output: outputData
+                });
+
+                resolve();
+            });
+
+            currentProcess.on('error', (error) => {
+                currentProcess = null;
+                const errorMessage = `\x1b[31m❌ 명령어 실행 오류: ${error.message}\x1b[0m\r\n`;
+                writeEmitter?.fire(errorMessage);
+                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                
+                // WebUI에 에러 알림
+                webviewPanel?.webview.postMessage({
+                    command: 'terminalError',
+                    error: error.message
+                });
+
+                reject(error);
+            });
+        });
     }
 
     const disposable = vscode.commands.registerCommand('vscode-webview-sample.openWebview', () => {
         const panel = vscode.window.createWebviewPanel(
             'sampleWebview',
-            'Sample Webview', 
+            'Code Assistant Terminal', 
             vscode.ViewColumn.One,
             { enableScripts: true }
         );
 
+        webviewPanel = panel;
         panel.webview.html = getWebviewContent();
 
         panel.webview.onDidReceiveMessage(async message => {
             switch (message.command) {
                 case 'createTerminal':
                     try {
-                        const activeTerminal = ensureTerminal();
-                        
-                        // 터미널 표시
-                        activeTerminal.show();
+                        const activeTerminal = createPseudoterminal();
+                        //activeTerminal.show();
 
                         panel.webview.postMessage({
                             command: 'terminalReady',
-                            method: 'VS Code Built-in Terminal',
-                            isNew: !terminal || terminal === activeTerminal
+                            method: 'Pseudoterminal'
                         });
                     } catch (error: any) {
                         console.error('❌ Failed to create terminal:', error);
@@ -79,22 +207,13 @@ export function activate(context: vscode.ExtensionContext) {
                     break;
 
                 case 'executeCommand':
-                    console.log(`🔍 Executing command: ${message.commandText}`);
                     try {
-                        const activeTerminal = ensureTerminal();
+                        if (!terminal) {
+                            terminal = createPseudoterminal();
+                        }
+                        //terminal.show();
                         
-                        // 터미널을 먼저 보이게 하고 포커스
-                        activeTerminal.show();
-                        
-                        // 짧은 지연 후 명령어 전송 (터미널이 완전히 로드되도록)
-                        setTimeout(() => {
-                            activeTerminal.sendText(message.commandText, true); // true = 자동으로 Enter 입력
-                        }, 100);
-                        
-                        panel.webview.postMessage({
-                            command: 'commandSent',
-                            executedCommand: message.commandText
-                        });
+                        await executeCommand(message.commandText);
                     } catch (error: any) {
                         console.error('❌ Command execution failed:', error);
                         panel.webview.postMessage({
@@ -104,30 +223,16 @@ export function activate(context: vscode.ExtensionContext) {
                     }
                     break;
 
-                case 'sendText':
-                    if (message.text) {
-                        try {
-                            const activeTerminal = ensureTerminal();
-                            activeTerminal.show();
-                            setTimeout(() => {
-                                activeTerminal.sendText(message.text, message.addNewLine !== false);
-                            }, 100);
-                        } catch (error: any) {
-                            console.error('❌ Send text failed:', error);
-                        }
+                case 'clearTerminal':
+                    if (writeEmitter) {
+                        writeEmitter.fire('\x1b[2J\x1b[H'); // 터미널 클리어
+                        writeEmitter.fire('\x1b[33m$ \x1b[0m');
                     }
-                    break;
-
-                case 'testNodeVersion':
-                    panel.webview.postMessage({
-                        command: 'environmentResult',
-                        result: `Node.js ${process.version} (VS Code Extension Host)`
-                    });
                     break;
 
                 case 'showTerminal':
                     if (terminal) {
-                        terminal.show();
+                        //terminal.show();
                     }
                     break;
 
@@ -149,10 +254,13 @@ export function activate(context: vscode.ExtensionContext) {
             }
         });
 
-        // 패널이 닫힐 때는 터미널을 유지 (사용자가 직접 닫을 수 있도록)
         panel.onDidDispose(() => {
             console.log('📱 Webview panel disposed');
-            // 터미널은 유지하고 참조만 해제하지 않음 - 사용자가 원할 때 재사용 가능
+            webviewPanel = null;
+            if (currentProcess) {
+                currentProcess.kill();
+                currentProcess = null;
+            }
         });
     });
 
@@ -194,6 +302,19 @@ function getWebviewContent(): string {
             opacity: 0.5;
             cursor: not-allowed;
         }
+        .terminal-output {
+            background: var(--vscode-terminal-background, #1e1e1e);
+            color: var(--vscode-terminal-foreground, #cccccc);
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-family: 'Courier New', monospace;
+            font-size: 14px;
+            white-space: pre-wrap;
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid var(--vscode-panel-border);
+        }
         .terminal-info {
             background: var(--vscode-textCodeBlock-background);
             padding: 10px;
@@ -208,12 +329,6 @@ function getWebviewContent(): string {
             background: var(--vscode-input-background);
             color: var(--vscode-input-foreground);
             border: 1px solid var(--vscode-input-border);
-            border-radius: 4px;
-        }
-        #result {
-            margin: 10px 0;
-            padding: 10px;
-            background: var(--vscode-textCodeBlock-background);
             border-radius: 4px;
         }
         .status {
@@ -241,30 +356,37 @@ function getWebviewContent(): string {
             gap: 5px;
             margin: 10px 0;
         }
+        .error-text {
+            color: #ff6b6b;
+        }
+        .success-text {
+            color: #51cf66;
+        }
     </style>
 </head>
 <body>
-    <h1>🚀 VS Code Extension 간편 터미널</h1>
+    <h1>🚀 Code Assistant Terminal</h1>
     
-        <div class="card">
-        <h2>📟 VS Code 통합 터미널</h2>
-        <p>VS Code의 기본 터미널 기능을 사용 - 하나의 세션으로 관리됩니다!</p>
+    <div class="card">
+        <h2>📟 Pseudoterminal 제어</h2>
+        <p>입출력이 완전히 제어되는 터미널로 실행 결과를 WebUI에서 확인할 수 있습니다!</p>
         
-        <button onclick="createTerminal()">터미널 열기/확인</button>
+        <button onclick="createTerminal()">터미널 생성</button>
         <button onclick="showTerminal()" id="showBtn">터미널 보기</button>
         <button onclick="hideTerminal()" id="hideBtn">터미널 숨기기</button>
+        <button onclick="clearTerminal()" id="clearBtn">터미널 지우기</button>
         <button onclick="checkStatus()" id="statusBtn">상태 확인</button>
         <span id="terminalStatus" class="status">대기중</span>
         
         <div class="terminal-info" id="terminalInfo">
-            "터미널 열기/확인" 버튼을 클릭하면 VS Code 하단에 터미널이 열립니다.<br/>
-            이미 터미널이 있다면 기존 터미널을 재사용합니다.
+            "터미널 생성" 버튼을 클릭하면 Pseudoterminal이 생성됩니다.<br/>
+            명령어 실행 결과가 실시간으로 아래 출력창에 표시됩니다.
         </div>
     </div>
     
     <div class="card">
         <h2>🔧 빠른 명령어</h2>
-        <p>버튼을 클릭하면 터미널에 명령어가 입력되고 자동으로 실행됩니다.</p>
+        <p>버튼을 클릭하면 명령어가 실행되고 결과가 실시간으로 표시됩니다.</p>
         <div class="button-group">
             <button onclick="executeCommand('ls -la')" class="cmd-btn">ls -la</button>
             <button onclick="executeCommand('pwd')" class="cmd-btn">pwd</button>
@@ -273,34 +395,27 @@ function getWebviewContent(): string {
             <button onclick="executeCommand('ps aux | head -10')" class="cmd-btn">프로세스 목록</button>
             <button onclick="executeCommand('df -h')" class="cmd-btn">디스크 용량</button>
             <button onclick="executeCommand('top -l 1 | head -20')" class="cmd-btn">시스템 상태</button>
-            <button onclick="executeCommand('clear')" class="cmd-btn">화면 지우기</button>
+            <button onclick="executeCommand('echo \"Hello from Code Assistant!\"')" class="cmd-btn">테스트 출력</button>
         </div>
         
         <div style="margin-top: 15px;">
             <input id="customCommand" placeholder="사용자 정의 명령어 입력" onkeypress="handleCommandKey(event)">
             <button onclick="executeCustomCommand()">실행</button>
         </div>
-        
-        <div style="margin-top: 10px;">
-            <small>💡 팁: 명령어 버튼을 클릭하면 터미널에 바로 입력되고 실행됩니다!</small>
-        </div>
+    </div>
+    
+    <div class="card">
+        <h2>📺 실시간 출력</h2>
+        <div class="terminal-output" id="terminalOutput">명령어 실행 결과가 여기에 실시간으로 표시됩니다...</div>
     </div>
     
     <div class="card">
         <h2>📁 디렉토리 이동</h2>
         <div class="button-group">
-            <button onclick="executeCommand('cd ~')" class="cmd-btn">홈으로</button>
-            <button onclick="executeCommand('cd /tmp')" class="cmd-btn">/tmp</button>
-            <button onclick="executeCommand('cd ..')" class="cmd-btn">상위 폴더</button>
+            <button onclick="executeCommand('cd ~ && pwd')" class="cmd-btn">홈으로</button>
+            <button onclick="executeCommand('cd /tmp && pwd')" class="cmd-btn">/tmp</button>
+            <button onclick="executeCommand('cd .. && pwd')" class="cmd-btn">상위 폴더</button>
         </div>
-    </div>
-    
-    <div class="card">
-        <h2>🔍 환경 정보</h2>
-        <button onclick="testNode()">Node.js 버전</button>
-        <button onclick="executeCommand('echo $SHELL')" class="cmd-btn">셸 정보</button>
-        <button onclick="executeCommand('uname -a')" class="cmd-btn">시스템 정보</button>
-        <div id="result">결과가 여기에 표시됩니다</div>
     </div>
 
     <script>
@@ -309,17 +424,19 @@ function getWebviewContent(): string {
         
         function createTerminal() {
             vscode.postMessage({ command: 'createTerminal' });
-            updateStatus('확인중...', 'pending');
+            updateStatus('생성중...', 'pending');
         }
         
         function executeCommand(cmd) {
-            // 터미널이 없어도 자동으로 생성하고 명령어 실행
+            if (!cmd.trim()) return;
+            
             vscode.postMessage({ 
                 command: 'executeCommand', 
                 commandText: cmd
             });
-            document.getElementById('terminalInfo').innerHTML = 
-                \`⚡ 명령어 실행: <code>\${cmd}</code><br/>터미널에서 자동으로 실행됩니다.\`;
+            
+            // 출력창에 명령어 표시
+            appendToOutput(\`\$ \${cmd}\`, false);
         }
         
         function executeCustomCommand() {
@@ -337,6 +454,11 @@ function getWebviewContent(): string {
             }
         }
         
+        function clearTerminal() {
+            vscode.postMessage({ command: 'clearTerminal' });
+            document.getElementById('terminalOutput').textContent = '';
+        }
+        
         function showTerminal() {
             vscode.postMessage({ command: 'showTerminal' });
         }
@@ -349,14 +471,22 @@ function getWebviewContent(): string {
             vscode.postMessage({ command: 'checkTerminalStatus' });
         }
         
-        function testNode() {
-            vscode.postMessage({ command: 'testNodeVersion' });
-        }
-        
         function updateStatus(message, type) {
             const statusEl = document.getElementById('terminalStatus');
             statusEl.textContent = message;
             statusEl.className = \`status \${type}\`;
+        }
+        
+        function appendToOutput(text, isError = false) {
+            const outputEl = document.getElementById('terminalOutput');
+            const span = document.createElement('span');
+            span.textContent = text;
+            if (isError) {
+                span.className = 'error-text';
+            }
+            outputEl.appendChild(span);
+            outputEl.appendChild(document.createTextNode('\\n'));
+            outputEl.scrollTop = outputEl.scrollHeight;
         }
         
         window.addEventListener('message', event => {
@@ -367,27 +497,36 @@ function getWebviewContent(): string {
                     terminalReady = true;
                     updateStatus('활성', 'ready');
                     document.getElementById('terminalInfo').innerHTML = 
-                        \`✅ 터미널이 준비되었습니다! (\${msg.method})<br/>
-                        \${msg.isNew ? '새 터미널이 생성되었습니다.' : '기존 터미널을 재사용합니다.'}<br/>
-                        이제 명령어 버튼을 클릭하면 터미널에서 바로 실행됩니다!\`;
+                        \`✅ Pseudoterminal이 생성되었습니다! (\${msg.method})<br/>
+                        이제 명령어를 실행하면 결과가 실시간으로 표시됩니다!\`;
                     break;
+                    
                 case 'terminalError':
                     updateStatus('오류', 'error');
                     document.getElementById('terminalInfo').innerHTML = 
                         \`❌ 터미널 오류: \${msg.error}\`;
                     break;
-                case 'commandSent':
-                    document.getElementById('terminalInfo').innerHTML = 
-                        \`✅ 명령어 전송: <code>\${msg.executedCommand}</code><br/>터미널에서 실행 결과를 확인하세요.\`;
+                    
+                case 'commandStarted':
+                    appendToOutput(\`> \${msg.commandText}\`, false);
                     break;
+                    
+                case 'terminalOutput':
+                    appendToOutput(msg.data, msg.isError || false);
+                    break;
+                    
+                case 'commandCompleted':
+                    const exitMessage = msg.exitCode === 0 
+                        ? \`✅ 명령어 완료 (종료 코드: \${msg.exitCode})\`
+                        : \`❌ 명령어 완료 (종료 코드: \${msg.exitCode})\`;
+                    appendToOutput(exitMessage, msg.exitCode !== 0);
+                    break;
+                    
                 case 'terminalStatus':
                     updateStatus(msg.isActive ? '활성' : '비활성', msg.isActive ? 'ready' : 'error');
                     document.getElementById('terminalInfo').innerHTML = 
                         \`📊 터미널 상태: \${msg.isActive ? '활성' : '비활성'}<br/>
                         현재 열린 터미널 수: \${msg.terminalCount}개\`;
-                    break;
-                case 'environmentResult':
-                    document.getElementById('result').innerHTML = msg.result;
                     break;
             }
         });
