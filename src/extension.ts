@@ -13,6 +13,14 @@ export function activate(context: vscode.ExtensionContext) {
     let webviewPanel: vscode.WebviewPanel | null = null;
     let currentDirectory = process.cwd();
 
+    // WebUI 전용 출력 함수
+    function writeWebOnly(data: string) {
+        webviewPanel?.webview.postMessage({
+            command: 'terminalOutput',
+            data: data
+        });
+    }
+
     // 터미널이 닫혔을 때 감지하는 이벤트 리스너
     const terminalCloseListener = vscode.window.onDidCloseTerminal((closedTerminal) => {
         if (terminal && closedTerminal === terminal) {
@@ -26,7 +34,7 @@ export function activate(context: vscode.ExtensionContext) {
         }
     });
 
-    // Pseudoterminal 생성 함수
+    // Pseudoterminal 생성 함수 (WebUI 전용 출력)
     function createPseudoterminal(): vscode.Terminal {
         if (terminal) {
             return terminal;
@@ -38,15 +46,13 @@ export function activate(context: vscode.ExtensionContext) {
             onDidWrite: writeEmitter.event,
             
             open() {
-                writeEmitter?.fire('\x1b[32m터미널이 준비되었습니다!\x1b[0m\r\n');
-                writeEmitter?.fire('\x1b[36m현재 디렉토리: \x1b[0m' + currentDirectory + '\r\n');
-                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                // VS Code 터미널에는 아무것도 출력하지 않음
+                // writeEmitter?.fire() 호출 없음
                 
-                // WebUI에 터미널 준비 알림
-                webviewPanel?.webview.postMessage({
-                    command: 'terminalOutput',
-                    data: '터미널이 준비되었습니다!\r\n현재 디렉토리: ' + currentDirectory + '\r\n$ '
-                });
+                // WebUI에만 출력
+                writeWebOnly('\x1b[32m터미널이 준비되었습니다!\x1b[0m\r\n');
+                writeWebOnly(`\x1b[36m현재 디렉토리: \x1b[0m${currentDirectory}\r\n`);
+                writeWebOnly('\x1b[33m$ \x1b[0m');
             },
             
             close() {
@@ -57,23 +63,21 @@ export function activate(context: vscode.ExtensionContext) {
             },
             
             handleInput(data: string) {
-                // WebUI 터미널에서 입력된 데이터를 처리
-                webviewPanel?.webview.postMessage({
-                    command: 'terminalInput',
-                    data: data
-                });
+                // 사용자가 VS Code 터미널에서 입력하는 경우 무시
+                // WebUI에서만 입력을 받도록 함
+                console.log('VS Code terminal input ignored:', data);
             }
         };
 
         terminal = vscode.window.createTerminal({ 
-            name: 'Code Assistant Terminal', 
+            name: 'Code Assistant Terminal (Background)', 
             pty: pty
         });
 
         return terminal;
     }
 
-    // 명령어 실행 함수 수정
+    // 명령어 실행 함수 (WebUI 전용 출력)
     function executeCommand(command: string): Promise<void> {
         return new Promise((resolve, reject) => {
             if (!writeEmitter) {
@@ -88,8 +92,11 @@ export function activate(context: vscode.ExtensionContext) {
 
             console.log(`🔍 Executing command: "${command}"`);
 
-            // 명령어 표시
-            writeEmitter.fire('\x1b[36m> ' + command + '\x1b[0m\r\n');
+            // VS Code 터미널에는 출력하지 않음
+            // writeEmitter.fire() 호출 없음
+            
+            // WebUI에만 명령어 표시
+            writeWebOnly(`\x1b[36m> ${command}\x1b[0m\r\n`);
             
             // WebUI에 명령어 실행 시작 알림
             webviewPanel?.webview.postMessage({
@@ -124,29 +131,22 @@ export function activate(context: vscode.ExtensionContext) {
                 const text = data.toString();
                 outputData += text;
                 
-                // 터미널에 출력
-                writeEmitter?.fire(text.replace(/\n/g, '\r\n'));
+                // VS Code 터미널에는 출력하지 않음
+                // writeEmitter?.fire() 호출 없음
                 
-                // WebUI에 실시간 출력 전송
-                webviewPanel?.webview.postMessage({
-                    command: 'terminalOutput',
-                    data: text.replace(/\n/g, '\r\n')
-                });
+                // WebUI에만 실시간 출력 전송
+                writeWebOnly(text.replace(/\n/g, '\r\n'));
             });
 
             currentProcess.stderr?.on('data', (data: Buffer) => {
                 const text = data.toString();
                 outputData += text;
                 
-                // 에러 출력을 빨간색으로 표시
-                const errorText = '\x1b[31m' + text.replace(/\n/g, '\r\n') + '\x1b[0m';
-                writeEmitter?.fire(errorText);
+                // VS Code 터미널에는 출력하지 않음
+                // writeEmitter?.fire() 호출 없음
                 
-                // WebUI에 에러 출력 전송
-                webviewPanel?.webview.postMessage({
-                    command: 'terminalOutput',
-                    data: errorText
-                });
+                // WebUI에만 에러 출력 전송 (빨간색)
+                writeWebOnly(`\x1b[31m${text.replace(/\n/g, '\r\n')}\x1b[0m`);
             });
 
             currentProcess.on('close', (code) => {
@@ -154,13 +154,16 @@ export function activate(context: vscode.ExtensionContext) {
                 
                 console.log(`🔍 Command "${command}" finished with exit code: ${code}`);
                 
-                // 종료 상태 표시
+                // VS Code 터미널에는 출력하지 않음
+                // writeEmitter?.fire() 호출 없음
+                
+                // WebUI에만 종료 상태 표시
                 const exitMessage = code === 0 
                     ? '\x1b[32m✅ 명령어가 성공적으로 완료되었습니다.\x1b[0m' 
                     : `\x1b[31m❌ 명령어가 종료 코드 ${code}로 완료되었습니다.\x1b[0m`;
                 
-                writeEmitter?.fire(exitMessage + '\r\n');
-                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                writeWebOnly(exitMessage + '\r\n');
+                writeWebOnly('\x1b[33m$ \x1b[0m');
                 
                 // WebUI에 명령어 완료 알림
                 webviewPanel?.webview.postMessage({
@@ -177,9 +180,12 @@ export function activate(context: vscode.ExtensionContext) {
                 currentProcess = null;
                 console.error(`🔍 Command "${command}" error:`, error);
                 
-                const errorMessage = `\x1b[31m❌ 명령어 실행 오류: ${error.message}\x1b[0m\r\n`;
-                writeEmitter?.fire(errorMessage);
-                writeEmitter?.fire('\x1b[33m$ \x1b[0m');
+                // VS Code 터미널에는 출력하지 않음
+                // writeEmitter?.fire() 호출 없음
+                
+                // WebUI에만 에러 메시지 표시
+                writeWebOnly(`\x1b[31m❌ 명령어 실행 오류: ${error.message}\x1b[0m\r\n`);
+                writeWebOnly('\x1b[33m$ \x1b[0m');
                 
                 // WebUI에 에러 알림
                 webviewPanel?.webview.postMessage({
@@ -192,10 +198,43 @@ export function activate(context: vscode.ExtensionContext) {
         });
     }
 
+    // 터미널 종료 함수
+    function terminateTerminal() {
+        console.log('🔄 Terminating terminal...');
+        
+        // 실행 중인 프로세스 종료
+        if (currentProcess) {
+            currentProcess.kill('SIGTERM');
+            currentProcess = null;
+            console.log('🔄 Current process terminated');
+        }
+        
+        // VS Code 터미널 종료
+        if (terminal) {
+            terminal.dispose();
+            terminal = null;
+            console.log('🔄 VS Code terminal disposed');
+        }
+        
+        // writeEmitter 정리
+        if (writeEmitter) {
+            writeEmitter.dispose();
+            writeEmitter = null;
+            console.log('🔄 WriteEmitter disposed');
+        }
+        
+        // WebUI에 터미널 종료 알림
+        webviewPanel?.webview.postMessage({
+            command: 'terminalTerminated'
+        });
+        
+        console.log('✅ Terminal completely terminated');
+    }
+
     const disposable = vscode.commands.registerCommand('vscode-webview-sample.openWebview', () => {
         const panel = vscode.window.createWebviewPanel(
             'sampleWebview',
-            'Code Assistant Terminal', 
+            'Code Assistant Terminal (WebUI Only)', 
             vscode.ViewColumn.One,
             { enableScripts: true }
         );
@@ -208,11 +247,12 @@ export function activate(context: vscode.ExtensionContext) {
                 case 'createTerminal':
                     try {
                         const activeTerminal = createPseudoterminal();
-                        //activeTerminal.show();
+                        // 터미널을 표시하지 않음 (백그라운드 유지)
+                        // activeTerminal.show();
 
                         panel.webview.postMessage({
                             command: 'terminalReady',
-                            method: 'Pseudoterminal'
+                            method: 'Pseudoterminal (WebUI Only)'
                         });
                     } catch (error: any) {
                         console.error('❌ Failed to create terminal:', error);
@@ -228,7 +268,6 @@ export function activate(context: vscode.ExtensionContext) {
                         if (!terminal) {
                             terminal = createPseudoterminal();
                         }
-                        //terminal.show();
                         
                         await executeCommand(message.commandText);
                     } catch (error: any) {
@@ -259,19 +298,21 @@ export function activate(context: vscode.ExtensionContext) {
                     break;
 
                 case 'clearTerminal':
-                    if (writeEmitter) {
-                        writeEmitter.fire('\x1b[2J\x1b[H'); // 터미널 클리어
-                        writeEmitter.fire('\x1b[33m$ \x1b[0m');
-                    }
-                    // WebUI 터미널도 클리어
+                    // VS Code 터미널은 클리어하지 않음 (어차피 출력 안 함)
+                    // WebUI 터미널만 클리어
                     panel.webview.postMessage({
                         command: 'clearWebTerminal'
                     });
+                    // 새 프롬프트를 WebUI에 표시
+                    writeWebOnly('\x1b[33m$ \x1b[0m');
                     break;
 
                 case 'showTerminal':
                     if (terminal) {
-                        //terminal.show();
+                        terminal.show();
+                        // 사용자에게 안내 메시지
+                        writeWebOnly('\r\n\x1b[33m💡 VS Code 터미널이 열렸지만, 모든 출력은 WebUI에서만 확인할 수 있습니다.\x1b[0m\r\n');
+                        writeWebOnly('\x1b[33m$ \x1b[0m');
                     }
                     break;
 
@@ -287,8 +328,49 @@ export function activate(context: vscode.ExtensionContext) {
                     panel.webview.postMessage({
                         command: 'terminalStatus',
                         isActive: isActive,
-                        terminalCount: activeTerminals.length
+                        terminalCount: activeTerminals.length,
+                        mode: 'webui-only'
                     });
+                    break;
+
+                case 'terminateTerminal':
+                    try {
+                        terminateTerminal();
+                        panel.webview.postMessage({
+                            command: 'terminalTerminated'
+                        });
+                    } catch (error: any) {
+                        console.error('❌ Failed to terminate terminal:', error);
+                        panel.webview.postMessage({
+                            command: 'terminalError',
+                            error: error?.message || 'Failed to terminate terminal'
+                        });
+                    }
+                    break;
+
+                case 'killProcess':
+                    // 현재 실행 중인 프로세스만 강제 종료
+                    try {
+                        if (currentProcess) {
+                            currentProcess.kill('SIGKILL');
+                            currentProcess = null;
+                            writeWebOnly('\r\n\x1b[31m⚠️ 프로세스가 강제 종료되었습니다.\x1b[0m\r\n');
+                            writeWebOnly('\x1b[33m$ \x1b[0m');
+                            
+                            panel.webview.postMessage({
+                                command: 'processKilled'
+                            });
+                        } else {
+                            writeWebOnly('\r\n\x1b[33m💡 실행 중인 프로세스가 없습니다.\x1b[0m\r\n');
+                            writeWebOnly('\x1b[33m$ \x1b[0m');
+                        }
+                    } catch (error: any) {
+                        console.error('❌ Failed to kill process:', error);
+                        panel.webview.postMessage({
+                            command: 'terminalError',
+                            error: error?.message || 'Failed to kill process'
+                        });
+                    }
                     break;
             }
         });
@@ -402,30 +484,61 @@ function getWebviewContent(): string {
             height: 100%;
             width: 100%;
         }
+        .webui-mode {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 10px 0;
+            text-align: center;
+        }
+        .danger-btn {
+            background: #dc3545 !important;
+            color: white !important;
+        }
+        .danger-btn:hover {
+            background: #c82333 !important;
+        }
+        .warning-btn {
+            background: #ffc107 !important;
+            color: black !important;
+        }
+        .warning-btn:hover {
+            background: #e0a800 !important;
+        }
     </style>
 </head>
 <body>
-    <h1>🚀 Code Assistant Terminal</h1>
+    <h1>🚀 Code Assistant Terminal (WebUI 전용)</h1>
+    
+    <div class="webui-mode">
+        <strong>🎯 WebUI 전용 모드</strong><br>
+        Pseudoterminal의 모든 쉘 기능을 사용하되, 출력은 오직 WebUI에서만 확인할 수 있습니다!
+    </div>
     
     <div class="card">
-        <h2>📟 Pseudoterminal 제어</h2>
-        <p>xterm.js를 사용한 실제 터미널 환경에서 명령어를 입력하고 실행할 수 있습니다!</p>
+        <h2>📟 Pseudoterminal 제어 (WebUI 전용 출력)</h2>
+        <p>진짜 쉘 세션의 모든 기능 + WebUI에서만 출력 확인</p>
         
         <div class="terminal-controls">
             <button onclick="createTerminal()">터미널 생성</button>
+            <button onclick="terminateTerminal()" id="terminateBtn" class="danger-btn">터미널 종료</button>
+            <button onclick="killProcess()" id="killBtn" class="warning-btn">프로세스 강제종료</button>
             <button onclick="clearTerminal()" id="clearBtn">터미널 지우기</button>
+            <button onclick="showTerminal()" id="showBtn">VS Code 터미널 보기</button>
+            <button onclick="hideTerminal()" id="hideBtn">VS Code 터미널 숨기기</button>
             <button onclick="checkStatus()" id="statusBtn">상태 확인</button>
             <span id="terminalStatus" class="status">대기중</span>
         </div>
         
         <div class="terminal-info" id="terminalInfo">
-            "터미널 생성" 버튼을 클릭하면 터미널이 생성됩니다.<br/>
-            터미널에서 직접 명령어를 입력하거나 아래 버튼들을 사용할 수 있습니다.
+            Pseudoterminal이 백그라운드에서 생성되어 진짜 쉘의 모든 기능을 사용할 수 있습니다.<br/>
+            모든 출력은 아래 WebUI 터미널에서만 확인됩니다!
         </div>
     </div>
     
     <div class="card">
-        <h2>🖥️ 터미널</h2>
+        <h2>🖥️ WebUI 터미널 (모든 출력)</h2>
         <div class="terminal-container">
             <div id="terminal"></div>
         </div>
@@ -433,34 +546,25 @@ function getWebviewContent(): string {
     
     <div class="card">
         <h2>🔧 빠른 명령어</h2>
-        <p>버튼을 클릭하면 터미널에서 명령어가 실행됩니다.</p>
+        <p>진짜 쉘 세션에서 실행되므로 cd, export 등이 다음 명령어에도 유지됩니다!</p>
         <div class="button-group">
             <button onclick="executeCommand('ls -la')" class="cmd-btn">ls -la</button>
             <button onclick="executeCommand('pwd')" class="cmd-btn">pwd</button>
             <button onclick="executeCommand('whoami')" class="cmd-btn">whoami</button>
+            <button onclick="executeCommand('cd /tmp')" class="cmd-btn">cd /tmp</button>
+            <button onclick="executeCommand('pwd')" class="cmd-btn">pwd (다시)</button>
+            <button onclick="executeCommand('export TEST=hello')" class="cmd-btn">export TEST=hello</button>
+            <button onclick="executeCommand('echo $TEST')" class="cmd-btn">echo $TEST</button>
             <button onclick="executeCommand('date')" class="cmd-btn">날짜</button>
-            <button onclick="executeCommand('ps aux | head -10')" class="cmd-btn">프로세스 목록</button>
-            <button onclick="executeCommand('df -h')" class="cmd-btn">디스크 용량</button>
-            <button onclick="executeCommand('top -l 1 | head -20')" class="cmd-btn">시스템 상태</button>
-            <button onclick="executeCommand('echo \"Hello from xterm.js!\"')" class="cmd-btn">테스트 출력</button>
-            <button onclick="executeCommand('echo $PATH')" class="cmd-btn">PATH 확인</button>
-            <button onclick="executeCommand('which pwd')" class="cmd-btn">pwd 위치</button>
-            <button onclick="executeCommand('/bin/pwd')" class="cmd-btn">/bin/pwd</button>
-            <button onclick="executeCommand('env | grep PATH')" class="cmd-btn">환경변수</button>
         </div>
         
         <div style="margin-top: 15px;">
             <input id="customCommand" placeholder="사용자 정의 명령어 입력" onkeypress="handleCommandKey(event)">
             <button onclick="executeCustomCommand()">실행</button>
         </div>
-    </div>
-    
-    <div class="card">
-        <h2>📁 디렉토리 이동</h2>
-        <div class="button-group">
-            <button onclick="executeCommand('cd ~ && pwd')" class="cmd-btn">홈으로</button>
-            <button onclick="executeCommand('cd /tmp && pwd')" class="cmd-btn">/tmp</button>
-            <button onclick="executeCommand('cd .. && pwd')" class="cmd-btn">상위 폴더</button>
+        
+        <div style="margin-top: 10px;">
+            <small>💡 cd, export 등의 명령어가 다음 명령어에도 계속 유지됩니다!</small>
         </div>
     </div>
 
@@ -526,6 +630,14 @@ function getWebviewContent(): string {
             term.onData(data => {
                 const code = data.charCodeAt(0);
                 
+                // Ctrl+C 처리 (프로세스 중단)
+                if (code === 3) { // Ctrl+C
+                    vscode.postMessage({ command: 'killProcess' });
+                    term.write('^C\\r\\n$ ');
+                    currentLine = '';
+                    return;
+                }
+                
                 if (code === 13) { // Enter
                     if (currentLine.trim()) {
                         console.log('Sending user input:', currentLine.trim());
@@ -585,12 +697,11 @@ function getWebviewContent(): string {
                 } else if (code >= 32) { // 일반 문자
                     currentLine += data;
                     term.write(data);
-                    console.log('Current line:', currentLine); // 디버깅용
                 }
             });
             
             // 초기 프롬프트 표시
-            term.write('xterm.js 터미널이 준비되었습니다!\\r\\n$ ');
+            term.write('🎯 WebUI 전용 xterm.js 터미널이 준비되었습니다!\\r\\n$ ');
         }
         
         function createTerminal() {
@@ -638,14 +749,47 @@ function getWebviewContent(): string {
             vscode.postMessage({ command: 'clearTerminal' });
         }
         
+        function showTerminal() {
+            vscode.postMessage({ command: 'showTerminal' });
+        }
+        
+        function hideTerminal() {
+            vscode.postMessage({ command: 'hideTerminal' });
+        }
+        
         function checkStatus() {
             vscode.postMessage({ command: 'checkTerminalStatus' });
+        }
+
+        function terminateTerminal() {
+            if (confirm('터미널을 완전히 종료하시겠습니까? 모든 세션 데이터가 손실됩니다.')) {
+                vscode.postMessage({ command: 'terminateTerminal' });
+                updateStatus('종료중...', 'pending');
+                
+                // 터미널 화면 정리
+                if (term) {
+                    term.clear();
+                    term.write('🔄 터미널이 종료되었습니다. "터미널 생성" 버튼을 클릭하여 새 터미널을 시작하세요.');
+                }
+                
+                // 명령어 히스토리 초기화
+                commandHistory = [];
+                historyIndex = -1;
+                currentLine = '';
+                terminalReady = false;
+            }
+        }
+        
+        function killProcess() {
+            if (confirm('현재 실행 중인 프로세스를 강제 종료하시겠습니까?')) {
+                vscode.postMessage({ command: 'killProcess' });
+            }
         }
         
         function updateStatus(message, type) {
             const statusEl = document.getElementById('terminalStatus');
             statusEl.textContent = message;
-            statusEl.className = \`status \${type}\`;
+            statusEl.className = 'status ' + type;
         }
         
         window.addEventListener('message', event => {
@@ -654,16 +798,16 @@ function getWebviewContent(): string {
             switch (msg.command) {
                 case 'terminalReady':
                     terminalReady = true;
-                    updateStatus('활성', 'ready');
+                    updateStatus('WebUI 활성', 'ready');
                     document.getElementById('terminalInfo').innerHTML = 
-                        \`✅ Pseudoterminal이 생성되었습니다! (\${msg.method})<br/>
-                        터미널에서 직접 명령어를 입력하거나 아래 버튼들을 사용할 수 있습니다!\`;
+                        '✅ Pseudoterminal이 생성되었습니다! (' + msg.method + ')<br/>' +
+                        '진짜 쉘의 모든 기능을 사용할 수 있으며, 출력은 오직 WebUI에서만 확인됩니다!';
                     break;
                     
                 case 'terminalError':
                     updateStatus('오류', 'error');
                     document.getElementById('terminalInfo').innerHTML = 
-                        \`❌ 터미널 오류: \${msg.error}\`;
+                        '❌ 터미널 오류: ' + msg.error;
                     if (term) {
                         term.write('\\r\\n\\x1b[31m❌ 오류: ' + msg.error + '\\x1b[0m\\r\\n$ ');
                     }
@@ -683,7 +827,7 @@ function getWebviewContent(): string {
                     if (term) {
                         const exitMessage = msg.exitCode === 0 
                             ? '\\r\\n\\x1b[32m✅ 완료\\x1b[0m\\r\\n$ '
-                            : \`\\r\\n\\x1b[31m❌ 오류 (코드: \${msg.exitCode})\\x1b[0m\\r\\n$ \`;
+                            : '\\r\\n\\x1b[31m❌ 오류 (코드: ' + msg.exitCode + ')\\x1b[0m\\r\\n$ ';
                         term.write(exitMessage);
                         currentLine = '';
                     }
@@ -697,11 +841,31 @@ function getWebviewContent(): string {
                     }
                     break;
                     
-                case 'terminalStatus':
-                    updateStatus(msg.isActive ? '활성' : '비활성', msg.isActive ? 'ready' : 'error');
+                case 'terminalTerminated':
+                    terminalReady = false;
+                    updateStatus('종료됨', 'error');
                     document.getElementById('terminalInfo').innerHTML = 
-                        \`📊 터미널 상태: \${msg.isActive ? '활성' : '비활성'}<br/>
-                        현재 열린 터미널 수: \${msg.terminalCount}개\`;
+                        '🔄 터미널이 완전히 종료되었습니다.<br/>' +
+                        '새 터미널을 생성하려면 "터미널 생성" 버튼을 클릭하세요.';
+                    
+                    // 터미널 화면에 종료 메시지 표시
+                    if (term) {
+                        term.clear();
+                        term.write('\\r\\n\\x1b[32m✅ 터미널이 성공적으로 종료되었습니다.\\x1b[0m\\r\\n');
+                        term.write('\\x1b[36m새 터미널을 시작하려면 "터미널 생성" 버튼을 클릭하세요.\\x1b[0m\\r\\n');
+                    }
+                    break;
+                    
+                case 'processKilled':
+                    // 프로세스 강제 종료 완료 알림은 이미 서버에서 처리됨
+                    break;
+                    
+                case 'terminalStatus':
+                    updateStatus(msg.isActive ? 'WebUI 활성' : '비활성', msg.isActive ? 'ready' : 'error');
+                    document.getElementById('terminalInfo').innerHTML = 
+                        '📊 터미널 상태: ' + (msg.isActive ? '활성' : '비활성') + '<br/>' +
+                        '모드: ' + (msg.mode || 'webui-only') + '<br/>' +
+                        'VS Code 터미널 수: ' + msg.terminalCount + '개 (출력 없음)';
                     break;
             }
         });
