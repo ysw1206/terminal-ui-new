@@ -1,0 +1,63 @@
+{
+  "name": "vscode-webview-sample",
+  "displayName": "VSCode Webview Sample with Enhanced Terminal",
+  "description": "A sample extension demonstrating webview with enhanced terminal capabilities",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "vscode-webview-sample.openWebview",
+        "title": "Open Webview"
+      },
+      {
+        "command": "vscode-webview-sample.helloWorld",
+        "title": "Hello World"
+      },
+      {
+        "command": "vscode-webview-sample.createTerminal",
+        "title": "Create Enhanced Terminal"
+      },
+      {
+        "command": "vscode-webview-sample.showTerminalStatus",
+        "title": "Show Terminal Status"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src --ext ts",
+    "test": "node ./out/test/runTest.js",
+    "package": "vsce package",
+    "install-prebuilt": "node scripts/check-prebuilt.js",
+    "check-nodepty": "node scripts/check-prebuilt.js",
+    "postinstall": "npm run check-nodepty"
+  },
+  "devDependencies": {
+    "@types/node": "16.x",
+    "@types/vscode": "^1.74.0",
+    "@typescript-eslint/eslint-plugin": "^5.45.0",
+    "@typescript-eslint/parser": "^5.45.0",
+    "@vscode/test-electron": "^2.2.0",
+    "@vscode/vsce": "^2.15.0",
+    "eslint": "^8.28.0",
+    "glob": "^8.0.3",
+    "mocha": "^10.1.0",
+    "typescript": "^4.9.4"
+  },
+  "dependencies": {
+    "@homebridge/node-pty-prebuilt-multiarch": "github:homebridge/node-pty-prebuilt-multiarch",
+    "@lydell/node-pty": "^1.1.0",
+    "node-pty": "^1.0.0"
+  }
+}
