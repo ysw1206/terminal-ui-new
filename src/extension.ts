@@ -198,7 +198,7 @@ export function activate(context: vscode.ExtensionContext) {
         });
     }
 
-    // 터미널 종료 함수
+    // 터미널 종료 함수 (개선)
     function terminateTerminal() {
         console.log('🔄 Terminating terminal...');
         
@@ -209,18 +209,41 @@ export function activate(context: vscode.ExtensionContext) {
             console.log('🔄 Current process terminated');
         }
         
-        // VS Code 터미널 종료
-        if (terminal) {
-            terminal.dispose();
-            terminal = null;
-            console.log('🔄 VS Code terminal disposed');
-        }
-        
-        // writeEmitter 정리
+        // writeEmitter 먼저 정리
         if (writeEmitter) {
             writeEmitter.dispose();
             writeEmitter = null;
             console.log('🔄 WriteEmitter disposed');
+        }
+        
+        // VS Code 터미널 강제 종료
+        if (terminal) {
+            try {
+                // 터미널 이름으로 찾아서 강제 종료
+                const allTerminals = vscode.window.terminals;
+                const targetTerminal = allTerminals.find(t => t === terminal);
+                
+                if (targetTerminal) {
+                    // 터미널에 exit 명령어 전송하여 프로세스 종료
+                    targetTerminal.sendText('exit', true);
+                    
+                    // 짧은 지연 후 dispose 호출
+                    setTimeout(() => {
+                        targetTerminal.dispose();
+                        console.log('🔄 VS Code terminal forcefully disposed');
+                    }, 100);
+                } else {
+                    terminal.dispose();
+                }
+                
+                terminal = null;
+                console.log('🔄 VS Code terminal terminated');
+                
+            } catch (error) {
+                console.error('❌ Error disposing terminal:', error);
+                // 오류가 발생해도 참조는 정리
+                terminal = null;
+            }
         }
         
         // WebUI에 터미널 종료 알림
@@ -229,6 +252,50 @@ export function activate(context: vscode.ExtensionContext) {
         });
         
         console.log('✅ Terminal completely terminated');
+    }
+
+    // 더 강력한 터미널 강제 종료 함수 추가
+    function forceTerminateAllTerminals() {
+        console.log('🔄 Force terminating all Code Assistant terminals...');
+        
+        // 모든 터미널 검사하여 우리가 만든 터미널 찾아서 종료
+        const allTerminals = vscode.window.terminals;
+        const terminalsToClose = allTerminals.filter(t => 
+            t.name.includes('Code Assistant') || 
+            t.name.includes('Background')
+        );
+        
+        terminalsToClose.forEach(term => {
+            try {
+                term.sendText('exit', true);
+                setTimeout(() => {
+                    term.dispose();
+                }, 200);
+                console.log(`🔄 Forced termination of terminal: ${term.name}`);
+            } catch (error) {
+                console.error(`❌ Error force terminating terminal ${term.name}:`, error);
+            }
+        });
+        
+        // 내부 참조 정리
+        if (currentProcess) {
+            currentProcess.kill('SIGKILL');
+            currentProcess = null;
+        }
+        
+        if (writeEmitter) {
+            writeEmitter.dispose();
+            writeEmitter = null;
+        }
+        
+        terminal = null;
+        
+        // WebUI에 강제 종료 완료 알림
+        webviewPanel?.webview.postMessage({
+            command: 'allTerminalsTerminated'
+        });
+        
+        console.log('✅ All Code Assistant terminals forcefully terminated');
     }
 
     const disposable = vscode.commands.registerCommand('vscode-webview-sample.openWebview', () => {
@@ -336,14 +403,23 @@ export function activate(context: vscode.ExtensionContext) {
                 case 'terminateTerminal':
                     try {
                         terminateTerminal();
-                        panel.webview.postMessage({
-                            command: 'terminalTerminated'
-                        });
                     } catch (error: any) {
                         console.error('❌ Failed to terminate terminal:', error);
                         panel.webview.postMessage({
                             command: 'terminalError',
                             error: error?.message || 'Failed to terminate terminal'
+                        });
+                    }
+                    break;
+
+                case 'forceTerminateAll':
+                    try {
+                        forceTerminateAllTerminals();
+                    } catch (error: any) {
+                        console.error('❌ Failed to force terminate terminals:', error);
+                        panel.webview.postMessage({
+                            command: 'terminalError',
+                            error: error?.message || 'Failed to force terminate terminals'
                         });
                     }
                     break;
@@ -523,6 +599,7 @@ function getWebviewContent(): string {
         <div class="terminal-controls">
             <button onclick="createTerminal()">터미널 생성</button>
             <button onclick="terminateTerminal()" id="terminateBtn" class="danger-btn">터미널 종료</button>
+            <button onclick="forceTerminateAll()" id="forceTerminateBtn" class="danger-btn">모든 터미널 강제종료</button>
             <button onclick="killProcess()" id="killBtn" class="warning-btn">프로세스 강제종료</button>
             <button onclick="clearTerminal()" id="clearBtn">터미널 지우기</button>
             <button onclick="showTerminal()" id="showBtn">VS Code 터미널 보기</button>
@@ -761,29 +838,42 @@ function getWebviewContent(): string {
             vscode.postMessage({ command: 'checkTerminalStatus' });
         }
 
-        function terminateTerminal() {
-            if (confirm('터미널을 완전히 종료하시겠습니까? 모든 세션 데이터가 손실됩니다.')) {
-                vscode.postMessage({ command: 'terminateTerminal' });
-                updateStatus('종료중...', 'pending');
-                
-                // 터미널 화면 정리
-                if (term) {
-                    term.clear();
-                    term.write('🔄 터미널이 종료되었습니다. "터미널 생성" 버튼을 클릭하여 새 터미널을 시작하세요.');
-                }
-                
-                // 명령어 히스토리 초기화
-                commandHistory = [];
-                historyIndex = -1;
-                currentLine = '';
-                terminalReady = false;
+        function terminateTerminal() {            
+            vscode.postMessage({ command: 'terminateTerminal' });
+            updateStatus('종료중...', 'pending');
+            
+            // 터미널 화면 정리
+            if (term) {
+                term.clear();
+                term.write('🔄 터미널을 종료하고 있습니다...');
             }
+            
+            // 명령어 히스토리 초기화
+            commandHistory = [];
+            historyIndex = -1;
+            currentLine = '';
+            terminalReady = false;
         }
         
-        function killProcess() {
-            if (confirm('현재 실행 중인 프로세스를 강제 종료하시겠습니까?')) {
-                vscode.postMessage({ command: 'killProcess' });
+        function forceTerminateAll() {
+            vscode.postMessage({ command: 'forceTerminateAll' });
+            updateStatus('강제종료중...', 'pending');
+            
+            // 터미널 화면 정리
+            if (term) {
+                term.clear();
+                term.write('🔄 모든 터미널을 강제 종료하고 있습니다...');
             }
+            
+            // 모든 상태 초기화
+            commandHistory = [];
+            historyIndex = -1;
+            currentLine = '';
+            terminalReady = false;
+        }
+        
+        function killProcess() {            
+            vscode.postMessage({ command: 'killProcess' });
         }
         
         function updateStatus(message, type) {
@@ -852,6 +942,20 @@ function getWebviewContent(): string {
                     if (term) {
                         term.clear();
                         term.write('\\r\\n\\x1b[32m✅ 터미널이 성공적으로 종료되었습니다.\\x1b[0m\\r\\n');
+                        term.write('\\x1b[36m터미널 탭이 닫혔습니다. 새 터미널을 시작하려면 "터미널 생성" 버튼을 클릭하세요.\\x1b[0m\\r\\n');
+                    }
+                    break;
+                    
+                case 'allTerminalsTerminated':
+                    terminalReady = false;
+                    updateStatus('모두 종료됨', 'error');
+                    document.getElementById('terminalInfo').innerHTML = 
+                        '🔄 모든 Code Assistant 터미널이 강제로 종료되었습니다.<br/>' +
+                        '새 터미널을 생성하려면 "터미널 생성" 버튼을 클릭하세요.';
+                    
+                    if (term) {
+                        term.clear();
+                        term.write('\\r\\n\\x1b[32m✅ 모든 터미널이 강제로 종료되었습니다.\\x1b[0m\\r\\n');
                         term.write('\\x1b[36m새 터미널을 시작하려면 "터미널 생성" 버튼을 클릭하세요.\\x1b[0m\\r\\n');
                     }
                     break;
