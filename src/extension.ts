@@ -509,8 +509,13 @@ function getWebviewContent(): string {
             border-radius: 4px;
             padding: 10px;
             margin: 10px 0;
-            height: 400px;
-            overflow: hidden;
+
+            /* ✅ 기본 높이 75px + 유저 리사이즈 핸들 */
+            height: 75px;
+            min-height: 60px;
+            max-height: 80vh;
+            resize: vertical;
+            overflow: auto; /* resize 기능이 동작하려면 auto/scroll 이어야 함 */
         }
         .terminal-info {
             background: var(--vscode-textCodeBlock-background);
@@ -616,7 +621,7 @@ function getWebviewContent(): string {
     
     <div class="card">
         <h2>🖥️ WebUI 터미널 (모든 출력)</h2>
-        <div class="terminal-container">
+        <div class="terminal-container" id="terminalContainer">
             <div id="terminal"></div>
         </div>
     </div>
@@ -653,6 +658,7 @@ function getWebviewContent(): string {
         let currentLine = '';
         let commandHistory = [];
         let historyIndex = -1;
+        let ro; // ResizeObserver 핸들
         
         // xterm.js 터미널 초기화
         function initTerminal() {
@@ -693,16 +699,47 @@ function getWebviewContent(): string {
             term.loadAddon(fitAddon);
             
             // 터미널을 DOM에 연결
-            term.open(document.getElementById('terminal'));
+            const termEl = document.getElementById('terminal');
+            const container = document.getElementById('terminalContainer');
+            term.open(termEl);
+
+            // 1) 즉시 1차 fit
             fitAddon.fit();
+
+            // 2) 웹폰트 로딩 이후 다시 fit + 초기 높이를 "약 5라인"으로 보정 (최소 75px)
+            const setInitialHeightForFiveRows = () => {
+                try {
+                    // xterm 내부 DOM에서 첫 줄의 높이를 측정
+                    const row = termEl.querySelector('.xterm-rows > div');
+                    if (row) {
+                        const rowH = row.getBoundingClientRect().height || 0;
+                        // 컨테이너 padding(상하 10px씩) 고려
+                        const targetPx = Math.max(75, Math.ceil(rowH * 5) + 20);
+                        container.style.height = targetPx + 'px';
+                    }
+                } catch (_) {}
+                fitAddon.fit();
+            };
+            // document.fonts API가 있으면 폰트 준비 후 보정
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(setInitialHeightForFiveRows);
+            } else {
+                // 폰트 API가 없다면 약간 늦춰서 한 번 시도
+                setTimeout(setInitialHeightForFiveRows, 50);
+            }
             
-            // 터미널 리사이즈 처리
+            // 창 리사이즈 시에도 fit
             window.addEventListener('resize', () => {
-                if (fitAddon) {
-                    fitAddon.fit();
-                }
+                if (fitAddon) fitAddon.fit();
             });
-            
+
+            // 컨테이너 리사이즈 감지 → fit
+            if (ro) ro.disconnect();
+            ro = new ResizeObserver(() => {
+                if (fitAddon) fitAddon.fit();
+            });
+            ro.observe(container);
+
             // 사용자 입력 처리
             term.onData(data => {
                 const code = data.charCodeAt(0);
@@ -864,25 +901,21 @@ function getWebviewContent(): string {
                 term.clear();
                 term.write('🔄 모든 터미널을 강제 종료하고 있습니다...');
             }
-            
-            // 모든 상태 초기화
-            commandHistory = [];
-            historyIndex = -1;
-            currentLine = '';
-            terminalReady = false;
         }
-        
-        function killProcess() {            
+
+        function killProcess() {
             vscode.postMessage({ command: 'killProcess' });
         }
-        
-        function updateStatus(message, type) {
-            const statusEl = document.getElementById('terminalStatus');
-            statusEl.textContent = message;
-            statusEl.className = 'status ' + type;
+
+        function updateStatus(text, type) {
+            const el = document.getElementById('terminalStatus');
+            el.textContent = text;
+            el.className = 'status ' + (type || '');
         }
-        
-        window.addEventListener('message', event => {
+
+        // 페이지 로드 후 즉시 한 번 초기화해도 됨(원하면 버튼으로만 제어 가능)
+
+         window.addEventListener('message', event => {
             const msg = event.data;
             
             switch (msg.command) {
